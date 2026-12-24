@@ -149,6 +149,19 @@ function database(c, fixture) {
   return { url, key: c.key };
 }
 
+// Share the same private integration endpoints with the PixelFlow worker.
+export function workspaceClients(env = process.env) {
+  const c = config(env, "private");
+  const fixture = env.EFC_TEST_FIXTURE === "loopback";
+  const db = database(c, fixture);
+  let clients;
+  return { ...db, topic: c.topic, cloud() {
+    return clients ??= resolveSession(c, env, fixture).then(id => ({
+      oss: storage(id, fixture), mns: messaging(id, fixture),
+    }));
+  } };
+}
+
 function readableError(e) {
   if (e instanceof Problem) return e.detail;
   const code = cleanId(e?.code) || cleanId(e?.cause?.code) || cleanId(e?.name) || "REQUEST_FAILED";
