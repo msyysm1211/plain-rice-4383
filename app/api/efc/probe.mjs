@@ -53,8 +53,8 @@ function config(env, network) {
   const key = read("SUPABASE_ANON_KEY", "SUPABASE_PUBLISHABLE_KEY", "SUPABASE_KEY");
   return {
     oss: endpoint("OSS"), mns: endpoint("MNS"), db, key,
-    bucket: read("OSS_BUCKET", "OSS_BUCKET_NAME"),
-    region: read("OSS_REGION"), topic: read("MNS_TOPIC_NAME"),
+    bucket: read("OSS_ASSETS_BUCKET", "OSS_BUCKET", "OSS_BUCKET_NAME"),
+    region: read("OSS_ASSETS_REGION", "OSS_REGION"), topic: read("MNS_TOPIC_NAME"),
     id: env.ALIBABA_CLOUD_ACCESS_KEY_ID, secret: env.ALIBABA_CLOUD_ACCESS_KEY_SECRET,
     sts: env.ALIBABA_CLOUD_SECURITY_TOKEN,
   };
@@ -76,10 +76,10 @@ function credentials(c) {
 }
 
 function storage(c, fixture) {
-  if (!c.bucket) missing("DEMO_OSS_BUCKET");
+  if (!c.bucket) missing("DEMO_OSS_ASSETS_BUCKET");
   const ep = urlOf(c.oss, "OSS Endpoint", fixture);
   const region = c.region?.replace(/^oss-/, "") || ep.hostname.match(/^oss-(.+?)(?:-internal)?\.aliyuncs\.com$/)?.[1];
-  if (!region) missing("DEMO_OSS_REGION");
+  if (!region) missing("DEMO_OSS_ASSETS_REGION");
   return new OSS({
     bucket: c.bucket, region: "oss-" + region, endpoint: ep.origin,
     authorizationV4: true, ...credentials(c), stsToken: c.sts, timeout,

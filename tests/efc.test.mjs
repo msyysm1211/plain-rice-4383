@@ -52,6 +52,18 @@ for (const network of ["private", "public"]) {
     noSecrets(report);
   });
 }
+scenario("ESA injects the OSS bucket, region and endpoints under ASSETS", async (app) => {
+  for (const suffix of ["BUCKET", "REGION", "ENDPOINT_INTERNAL", "ENDPOINT_PUBLIC"]) {
+    app.env["DEMO_OSS_ASSETS_" + suffix] = app.env["DEMO_OSS_" + suffix];
+    delete app.env["DEMO_OSS_" + suffix];
+  }
+  for (const side of ["private", "public"]) {
+    const result = await run(app, side);
+    assert.equal(result.ok, true, JSON.stringify(result.steps));
+    assert.equal(app.objects.size, 0);
+  }
+  assert.equal(app.messages.length, 2);
+});
 scenario("No private to public fallback or side effects if a required address is absent", async (app) => {
   delete app.env.DEMO_OSS_ENDPOINT_INTERNAL;
   const report = await run(app);
