@@ -1,4 +1,41 @@
-# ESA Next.js Hybrid Rendering Template
+# 竞界网咖 · 三端运营演示
+
+这个 ESA Pages 项目在首页提供顾客、网管、经营看板和主持人同屏模式。原店铺保留在 `/qiwu`，商品图后台在 `/studio`，原有联调工具在 `/efc`。网咖不依赖队列。
+
+## 本机彩排
+
+使用 Node.js 22 和 npm。彩排模式将演示状态和上传文件保存在单进程内存中，停止进程会清空。仅绑定本机地址，不要在云端配置彩排开关。
+
+```sh
+npm ci
+npm run build
+npm run typecheck
+npm run test:arena
+npm run test:efc
+ARENA_LOCAL=rehearsal npm run start -- -H 127.0.0.1 -p 4390
+```
+
+访问 [本机网咖](http://127.0.0.1:4390/)，点「三端入口」可进入独立身份。顾客一是林小满，顾客二是陈默。扫码需要手机可访问的域名。
+
+## 云端准备
+
+1. 使用 ESA 既有的 DEMO 前缀 Supabase 私网绑定、OSS 私网绑定及 ESA 运行时临时凭证。变量命名见 [EFC 配置](EFC-DEMO.md)。仅上传演示素材。
+2. 仅在首次搭建新环境时生成独立的 32 字节随机密钥，以十六进制字符串存入服务端秘密变量 `ARENA_SECRET_V1`。已有部署不要重新生成。在可信环境用该字符串作为 HMAC-SHA256 的 UTF-8 密钥，结果以小写十六进制表示。主持人演示码为消息 `arena-host-v1` 对应结果的前 24 个字符。消息 `arena-db-v1` 对应结果再次按 UTF-8 做 SHA-256，得到建表脚本所需的十六进制指纹。
+3. 在对应 Supabase 数据库中使用 [独立表脚本](tests/arena.sql)，先将双下划线占位符替换为指纹，再执行一次。对外仅开放带服务端工作区验证的读、插入和更新。不要将密钥、演示码、临时访问链接写入仓库。
+4. 进入 ESA 的项目访问入口，输入主持人演示码。角色链接最长有效 8 小时，ESA 调试域名的额外访问时限独立计算。跨设备连接时确保访问该调试域名的临时凭证仍有效。二维码在浏览器本地生成。
+
+## 业务路径
+
+1. 在 08 号机点「立即上机」。两位顾客同时请求同一空闲机位，只有一位可以成功。
+2. 在网管端选择「商品管理」「上架新品」「使用示例图」「上传并上架」。EFC 校验图片，将它写到 OSS 的 `arena-v1/products/` 目录，并核对读回内容，最后将商品写入数据库。
+3. 顾客在菜单点加号，库存随订单扣减。网管可以换机、送达或退单。待送订单会随换机转移，退单恢复库存。
+4. 确认送达后结账，检查小票、模拟余额、机位、老板的收入与餐饮排行。机费按分钟计算，换机前按实际使用时间累计，当前区按开始的分钟数计费，机费受可用余额限制。演示不连接真实收款、实名核验及实体开关机设备。
+
+所有业务写入经 `POST /api/arena` 在服务端校验角色、会话和金额。单店状态存在 `public.arena_rooms_v1` 的 JSONB 文档中，版本条件更新失败时重新读取并校验。保留最近 120 个操作编号用于去重。前台窗口约每 2.4 秒刷新，切回标签页会主动同步。经营看板统计北京时间当日已结账单，样例与本轮操作有区分。适合小规模演示，正式营运需另做身份体系、硬件对接、账务、审计、归档和容量规划。
+
+主持人可「重开演示」，只重置本轮网咖状态。OSS 文件不会随之删除。尤其在多次演示后，按需对网咖前缀单独管理留存周期。回滚应用可以恢复发版前的 Git 提交，保留新表和 OSS 文件。
+
+## 原模板说明
 
 A hybrid rendering reference template built with Next.js 16 (App Router) and React 19 for Alibaba Cloud ESA Pages.
 
@@ -6,7 +43,8 @@ A hybrid rendering reference template built with Next.js 16 (App Router) and Rea
 
 | Route | Strategy | Mechanism |
 | --- | --- | --- |
-| `/` | SSG | Static overview and route matrix |
+| `/` | SSG + API | Internet café front desk, guest and owner views |
+| `/qiwu` | SSG + API | Previous store |
 | `/ssg` | SSG | `export const dynamic = "force-static"` |
 | `/isr` | ISR | `export const revalidate = 10` (time-based revalidation) |
 | `/ssr` | SSR | `export const dynamic = "force-dynamic"`, async `headers()` and `searchParams` |

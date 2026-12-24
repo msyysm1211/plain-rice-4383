@@ -8,6 +8,7 @@
     "start": "next start",
     "typecheck": "tsc --noEmit",
     "test:efc": "node --test tests/efc.test.mjs",
+    "test:arena": "node --test tests/arena.test.mjs",
     "preview:efc": "node tests/preview.mjs"
   },
   "dependencies": {
@@ -16,6 +17,7 @@
     "@supabase/supabase-js": "2.121.0",
     "ali-oss": "6.23.0",
     "next": "^16.4.6",
+    "qrcode": "1.5.4",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "sharp": "^0.35.6"

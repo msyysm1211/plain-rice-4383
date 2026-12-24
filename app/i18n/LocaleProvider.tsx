@@ -47,6 +47,10 @@ export function LocaleProvider({ children }: { children: ReactNode }) {
   const [locale, setLocaleState] = useState<Locale>("en");
 
   useEffect(() => {
+    if (["/", "/qiwu"].includes(window.location.pathname)) {
+      document.documentElement.lang = "zh-CN";
+      return;
+    }
     try {
       const saved = window.localStorage.getItem(STORAGE_KEY);
       if (saved === "zh" || saved === "en") {

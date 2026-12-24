@@ -5,11 +5,11 @@ import { LocaleProvider, T } from "./i18n/LocaleProvider";
 
 export const metadata: Metadata = {
   title: {
-    default: "栖物 QIWU · 设计家居店",
-    template: "%s · 栖物 QIWU · 设计家居店",
+    default: "竞界网咖 · 门店管理",
+    template: "%s · 竞界网咖",
   },
   description:
-    "选购家具、灯具与日用器物。演示店铺仅供体验，订单不会实际扣款或发货。",
+    "竞界网咖门店演示，顾客自助上机、网管服务及经营看板。仅使用模拟余额。",
 };
 
 export default function RootLayout({
@@ -18,7 +18,7 @@ export default function RootLayout({
   children: React.ReactNode;
 }>) {
   return (
-    <html lang="en">
+    <html lang="zh-CN">
       <body className="min-h-screen flex flex-col">
         <LocaleProvider>
           <SiteHeader />

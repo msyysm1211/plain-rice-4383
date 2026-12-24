@@ -149,6 +149,13 @@ function database(c, fixture) {
   return { url, key: c.key };
 }
 
+// The cafe only needs Supabase and OSS. Keep MNS out of its initialization path.
+export function arenaClients(env = process.env) {
+  const c = config(env, "private");
+  const db = database(c, false);
+  return { ...db, oss: async () => storage(await resolveSession(c, env, false), false) };
+}
+
 // Share the same private integration endpoints with the PixelFlow worker.
 export function workspaceClients(env = process.env) {
   const c = config(env, "private");

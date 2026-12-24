@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { catalog, photo } from "./catalog";
+import { catalog, photo } from "../catalog";
 
 type Product = typeof catalog[number];
 type Basket = Record<string,number>;
@@ -177,7 +177,7 @@ export default function Store() {
 
   return <div className="qw" lang="zh-CN">
     <header className="qw-head">
-      <a href="/" className="qw-logo" aria-label="栖物首页">
+      <a href="/qiwu" className="qw-logo" aria-label="栖物首页">
         <svg aria-hidden="true" width="37" height="36" viewBox="0 0 38 36" fill="none" stroke="currentColor" strokeWidth="2.5">
           <path d="M3 19a16 16 0 1 1 32 0v13H3ZM9 32V19a10 10 0 0 1 20 0v13M15 32V19a4 4 0 1 1 8 0v13"/>
         </svg>栖物 <span>QIWU</span>

@@ -220,7 +220,7 @@ export default function PixelFlow() {
       <span className="pf-logo"><i><Icon name="stack"/></i>PixelFlow</span>
       <nav>{["工作台","处理记录"].map((name,i) => <button key={name} aria-pressed={history === !!i}
         onClick={() => setHistory(!!i)}>{name}</button>)}</nav>
-      <a href="/">返回店铺</a><a className="pf-efc" href="/efc"><Icon name="code"/> EFC 诊断</a>
+      <a href="/qiwu">返回店铺</a><a className="pf-efc" href="/efc"><Icon name="code"/> EFC 诊断</a>
       <button className="pf-btn" disabled={!!busy} onClick={() => session ? lock() : modal.current?.showModal()}>
         <Icon name="enter"/>{session ? "锁定" : "解锁工作台"}</button>
     </div></header>
