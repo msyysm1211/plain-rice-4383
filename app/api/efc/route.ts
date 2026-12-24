@@ -11,7 +11,7 @@ export async function POST(request: Request) {
   const { searchParams } = new URL(request.url);
   const network = searchParams.get("network");
   const mode = searchParams.get("mode");
-  if ((network !== "private" && network !== "public") || (mode !== "read" && mode !== "flow")) {
+  if ((network !== "private" && network !== "public") || (mode !== "read" && mode !== "flow" && mode !== "storage")) {
     return reply({ error: "请选择网络和操作" }, 400);
   }
   const report = await runProbe({ network, mode });

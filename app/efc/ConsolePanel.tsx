@@ -60,8 +60,8 @@ export function ConsolePanel({ fixture }: { fixture: boolean }) {
               <h2 className="font-semibold">{name}</h2>
               <span className="ml-auto font-mono text-xs text-stone-500">0{i+1}</span>
             </div>
-            <p className="mt-3 text-sm">{method}</p>
-            <p className="mt-1 font-mono text-xs text-stone-600">{hint}</p>
+            <p className="mt-3 text-sm">{i === 0 && mode === "storage" ? "列举存储桶" : method}</p>
+            <p className="mt-1 font-mono text-xs text-stone-600">{i === 0 && mode === "storage" ? "storage.listBuckets" : hint}</p>
           </div>
         ))}
       </div>
@@ -69,11 +69,11 @@ export function ConsolePanel({ fixture }: { fixture: boolean }) {
         <div className="flex flex-wrap items-end gap-4">
           {[
             { title: "网络", value: network, update: setNetwork, items: [["private", "私网"], ["public", "公网"]] },
-            { title: "操作", value: mode, update: setMode, items: [["read", "只读检查"], ["flow", "完整联调"]] },
+            { title: "操作", value: mode, update: setMode, items: [["read", "只读检查"], ["flow", "完整联调"], ["storage", "Storage 联调"]] },
           ].map(({ title, value, update, items }) => (
             <fieldset key={title} disabled={!!pending}>
               <legend className="mb-2 text-sm text-stone-600">{title}</legend>
-              <div className="flex rounded-lg bg-stone-100 p-1">
+              <div className="flex flex-wrap rounded-lg bg-stone-100 p-1">
                 {items.map(([id, label]) => (
                   <button key={id} type="button" aria-pressed={id === value}
                     onClick={() => { update(id); setReport(undefined); setError(""); }}
@@ -93,7 +93,9 @@ export function ConsolePanel({ fixture }: { fixture: boolean }) {
           </button>
         </div>
         <p className="mt-4 text-sm leading-6 text-stone-600">
-          {mode === "read" ? "检查存储列表、主题属性和两张示例表。仅返回数量和状态。" : "读表后写入并回读临时对象，向专用主题发布一条校验回执，随后清理对象。"}
+          {mode === "read" ? "检查存储列表、主题属性和两张示例表。仅返回数量和状态。" :
+            (mode === "storage" ? "读取 Supabase 存储桶数量，跳过两张示例表。" : "读取 Supabase 示例表。") +
+              "写入并回读 OSS 临时对象，向专用主题发布一条校验回执，随后清理对象。"}
         </p>
       </form>
       <div aria-live="polite" aria-busy={!!pending}>

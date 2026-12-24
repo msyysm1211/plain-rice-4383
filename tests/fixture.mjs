@@ -21,6 +21,13 @@ export async function fixture() {
     const json = (code, obj) => respond(code, JSON.stringify(obj), "application/json");
     const h = req.headers;
     seen.push([req.method, pathname]);
+    if (pathname === "/credential" && req.method === "GET") {
+      if (options.noSession) return json(403, { error: "fixture-secret" });
+      return json(200, {
+        AccessKeyId: "fixture-id", AccessKeySecret: "fixture-secret", SecurityToken: "fixture-sts",
+        Expiration: new Date(Date.now() + 3600000).toISOString(),
+      });
+    }
     if (pathname === "/storage/v1/bucket" && req.method === "GET" && h.apikey === "sb_publishable_Fixture") {
       return json(200, []);
     }

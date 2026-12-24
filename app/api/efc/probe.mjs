@@ -1,6 +1,7 @@
 import { randomUUID, timingSafeEqual } from "node:crypto";
 import OSS from "ali-oss";
 import MNSClient from "@alicloud/mns";
+import Credential from "@alicloud/credentials";
 import { createClient } from "@supabase/supabase-js";
 
 const timeout = 6500;
@@ -56,8 +57,26 @@ function config(env, network) {
     bucket: read("OSS_ASSETS_BUCKET", "OSS_BUCKET", "OSS_BUCKET_NAME"),
     region: read("OSS_ASSETS_REGION", "OSS_REGION"), topic: read("MNS_TOPIC_NAME"),
     id: env.ALIBABA_CLOUD_ACCESS_KEY_ID, secret: env.ALIBABA_CLOUD_ACCESS_KEY_SECRET,
-    sts: env.ALIBABA_CLOUD_SECURITY_TOKEN, provider: Boolean(env.ALIBABA_CLOUD_CREDENTIALS_URI),
+    sts: env.ALIBABA_CLOUD_SECURITY_TOKEN,
   };
+}
+
+// Use only the runtime-supplied provider. No request-supplied URLs or credential chain.
+async function resolveSession(c, env, fixture) {
+  const credentialsURI = env.ALIBABA_CLOUD_CREDENTIALS_URI;
+  if ((c.id && c.secret && c.sts) || !credentialsURI) return c;
+  try {
+    if (fixture && new URL(credentialsURI).hostname !== "127.0.0.1") throw new Error();
+    const provider = new Credential.default(new Credential.Config({
+      type: "credentials_uri", credentialsURI, timeout, connectTimeout: timeout,
+    }));
+    const { accessKeyId, accessKeySecret, securityToken } = await provider.getCredential();
+    if (!accessKeyId || !accessKeySecret || !securityToken) throw new Error();
+    return { ...c, id: accessKeyId, secret: accessKeySecret, sts: securityToken, viaURI: true };
+  } catch {
+    // The original SDK exception can include the full provider response.
+    throw new Problem("PROVIDER", "凭据 URI 未返回有效的 STS 临时凭证");
+  }
 }
 
 function urlOf(value, name, fixture) {
@@ -84,7 +103,7 @@ function fromGuide(c, make) {
       'must pass in "opts.accessKeyID"',
       'must pass in "opts.accessKeySecret"',
     ].includes(error.message) ? error.message : "SDK 初始化失败";
-    missing(reason + " · 缺 " + absent.join("/") + (c.provider ? " · 已配置凭据 URI" : ""));
+    missing(reason + " · 缺 " + absent.join("/"));
   }
   if (absent.length) missing("SDK 已初始化 · 缺 " + absent.join("/") + "，未发请求");
   return client;
@@ -155,23 +174,39 @@ export async function runProbe({ network, mode }, env = process.env) {
     return step.status === "ok";
   }
 
-  let oss, mns, todoCount, missingTable = false;
+  let oss, mns, todoCount, bucketCount, missingTable = false;
+  const session = resolveSession(c, env, fixture);
+  const readBuckets = async () => {
+    const { url, key } = database(c, fixture);
+    const client = createClient(url, key, {
+      global: { fetch: (input, options) => fetch(input, {
+        ...options, signal: AbortSignal.timeout(timeout), redirect: "error", cache: "no-store",
+      }) },
+    });
+    const { data, error } = await client.storage.listBuckets({ limit: 1 });
+    if (error) throw { code: error.name || "STORAGE", status: error.status };
+    if (!Array.isArray(data)) throw new Problem("FORMAT", "未收到存储桶列表");
+    bucketCount = data.length;
+    return "SDK 列举成功 · " + bucketCount + " 个可见桶（上限 1）";
+  };
   const [canList, canPublish, canQuery] = await Promise.all([
     check("OSS", "listV2", async () => {
-      oss = storage(c, fixture);
+      const identity = await session;
+      oss = storage(identity, fixture);
       const result = await oss.listV2({ "max-keys": 1 });
       if (result.res?.status !== 200) throw new Problem("LIST", "未收到有效列表响应");
-      return "HTTP 200 · " + (result.objects?.length || 0) + " 个对象（上限 1）";
+      return (identity.viaURI ? "凭据 URI · " : "") + "HTTP 200 · " + (result.objects?.length || 0) + " 个对象（上限 1）";
     }),
     check("MNS", "getTopicAttributes", async () => {
-      mns = messaging(c, fixture);
+      const identity = await session;
+      mns = messaging(identity, fixture);
       const result = await mns.getTopicAttributes(c.topic);
       if (result.code !== 200 || result.body?.TopicName !== c.topic) {
         throw new Problem("TOPIC", "主题属性与配置不一致");
       }
-      return "HTTP 200 · 主题名称匹配";
+      return (identity.viaURI ? "凭据 URI · " : "") + "HTTP 200 · 主题名称匹配";
     }),
-    check("Supabase", "SDK · todos", async () => {
+    mode === "storage" ? check("Supabase", "SDK · Storage", readBuckets) : check("Supabase", "SDK · todos", async () => {
       const { url, key } = database(c, fixture);
       const client = createClient(url, key);
       const { data, error, status } = await client.from("todos").select("*").limit(1)
@@ -184,7 +219,7 @@ export async function runProbe({ network, mode }, env = process.env) {
       todoCount = data.length;
       return "HTTP " + status + " · " + todoCount + " 行（上限 1）";
     }),
-    check("Supabase", "Fetch · countries", async () => {
+    mode !== "storage" && check("Supabase", "Fetch · countries", async () => {
       const { url, key } = database(c, fixture);
       const response = await fetch(url + "/rest/v1/countries", {
         headers: { apikey: key, Range: "0-0" }, cache: "no-store", redirect: "error",
@@ -198,26 +233,16 @@ export async function runProbe({ network, mode }, env = process.env) {
 
   // Independent read to isolate a missing sample table from a broken SDK or gateway.
   // This can never turn a failed example into a pass or unlock writes.
-  if (missingTable) await check("Supabase", "补测 · Storage", async () => {
-    const { url, key } = database(c, fixture);
-    const client = createClient(url, key, {
-      global: { fetch: (input, options) => fetch(input, {
-        ...options, signal: AbortSignal.timeout(timeout), redirect: "error", cache: "no-store",
-      }) },
-    });
-    const { data, error } = await client.storage.listBuckets({ limit: 1 });
-    if (error) throw { code: error.name || "STORAGE", status: error.status };
-    if (!Array.isArray(data)) throw new Problem("FORMAT", "未收到存储桶列表");
-    return "SDK 列举成功 · " + data.length + " 个可见桶（上限 1）";
-  });
+  if (missingTable) await check("Supabase", "补测 · Storage", readBuckets);
 
-  if (mode === "flow") {
+  if (mode === "flow" || mode === "storage") {
     if (!canList || !canPublish || !canQuery || env.EFC_ALLOW_PUBLISH !== "yes") {
       steps.push({ product: "EFC", action: "写入与发布", ms: 0, status: "skip",
         detail: !canList || !canPublish || !canQuery ? "先通过三个 SDK 的只读检查" : "需为专用测试主题启用 EFC_ALLOW_PUBLISH" });
     } else {
       const key = "efc-demo/" + runId + ".json";
-      const content = Buffer.from(JSON.stringify({ runId, todoCount }));
+      const receipt = mode === "storage" ? { runId, bucketCount } : { runId, todoCount };
+      const content = Buffer.from(JSON.stringify(receipt));
       const uploaded = await check("OSS", "put", async () => {
         const result = await oss.put(key, content, { headers: { "x-oss-forbid-overwrite": "true" } });
         if (result.res?.status !== 200) throw new Problem("PUT", "写入未确认");
@@ -233,7 +258,7 @@ export async function runProbe({ network, mode }, env = process.env) {
           if (verified) await check("MNS", "publishMessage", async () => {
             // Send a verification receipt, not a pointer to an object that will be removed.
             const result = await mns.publishMessage(c.topic, {
-              MessageBody: JSON.stringify({ runId, todoCount, verifiedBytes: content.length }),
+              MessageBody: JSON.stringify({ ...receipt, verifiedBytes: content.length }),
             });
             const messageId = cleanId(result.body?.MessageId);
             if (result.code !== 201 || !messageId) throw new Problem("RECEIPT", "未取得发布回执");

@@ -81,6 +81,49 @@ scenario("Run both SDK constructors with missing guide variables; never send par
   assert.ok(app.seen.every(([, path]) => path.startsWith("/rest/")));
   noSecrets(noToken);
 });
+function useProvider(app) {
+  for (const key of ["ACCESS_KEY_ID", "ACCESS_KEY_SECRET", "SECURITY_TOKEN"]) {
+    delete app.env["ALIBABA_CLOUD_" + key];
+  }
+  app.env.ALIBABA_CLOUD_CREDENTIALS_URI = app.endpoint + "/credential";
+}
+scenario("One runtime credential per request, shared by both clients, refreshed across invocations", async (app) => {
+  useProvider(app);
+  for (const side of ["private", "public"]) {
+    const result = await run(app, side);
+    assert.ok(result.ok, JSON.stringify(result.steps));
+    assert.ok(result.steps.slice(0, 2).every(step => step.detail.includes("凭据 URI")));
+    noSecrets(result);
+  }
+  assert.equal(app.seen.filter(([, p]) => p === "/credential").length, 2);
+  assert.equal(app.messages.length, 2);
+});
+scenario("Provider errors stay private and block storage writes", async (app) => {
+  useProvider(app);
+  app.options.noSession = true;
+  const result = await run(app, "private", "storage");
+  assert.deepEqual(result.steps.map(s => s.status), ["fail", "fail", "ok", "skip"]);
+  assert.equal(app.seen.length, 2);
+  noSecrets(result);
+});
+scenario("Storage flow is explicit, checks the switch, and reports bucket count separately", async (app) => {
+  useProvider(app);
+  app.options.noTodos = app.options.noCountries = true;
+  const report = await run(app, "private", "storage");
+  assert.ok(report.ok, JSON.stringify(report.steps));
+  assert.equal(report.steps.length, 7);
+  assert.equal(app.messages.length, 1);
+  assert.equal(app.messages[0].runId, report.runId);
+  assert.equal(app.messages[0].bucketCount, 0);
+  assert.ok(!("todoCount" in app.messages[0]));
+  assert.equal(app.objects.size, 0);
+  assert.ok(!app.seen.some(([, p]) => p.startsWith("/rest/")));
+  app.env.EFC_ALLOW_PUBLISH = "no";
+  const blocked = await run(app, "private", "storage");
+  assert.equal(blocked.steps.at(-1).status, "skip");
+  assert.equal(app.messages.length, 1);
+  noSecrets(report);
+});
 scenario("No private to public fallback or side effects if a required address is absent", async (app) => {
   delete app.env.DEMO_OSS_ENDPOINT_INTERNAL;
   const report = await run(app);
