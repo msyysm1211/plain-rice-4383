@@ -1,0 +1,224 @@
+import { randomUUID, timingSafeEqual } from "node:crypto";
+import OSS from "ali-oss";
+import MNSClient from "@alicloud/mns";
+import { createClient } from "@supabase/supabase-js";
+
+const timeout = 6500;
+const cleanId = (v) => typeof v === "string" && /^[\w.-]{1,96}$/.test(v) ? v : "";
+const missing = (field) => { throw new Problem("MISSING", field); };
+class Problem extends Error {
+  constructor(code, detail) {
+    super(code);
+    this.code = code;
+    this.detail = detail;
+  }
+}
+
+// PCG can log request headers. Send the demo passphrase in a small POST body only.
+export async function authorized(request, env = process.env) {
+  const key = env.EFC_DEMO_TOKEN;
+  if (!key || key.length < 20 || key.length > 256 || !request.body ||
+      request.headers.get("content-type") !== "application/octet-stream") return false;
+  const expected = Buffer.from(key);
+  const reader = request.body.getReader();
+  const chunks = [];
+  let size = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      size += value.length;
+      if (size > expected.length) {
+        await reader.cancel();
+        return false;
+      }
+      chunks.push(value);
+    }
+  } catch { return false; }
+  const provided = Buffer.concat(chunks);
+  return provided.length === expected.length && timingSafeEqual(provided, expected);
+}
+
+// Only server-side integration settings determine the endpoints and resource names.
+function config(env, network) {
+  const read = (...names) => names.map((n) => env["DEMO_" + n]?.trim()).find(Boolean);
+  const endpoint = (product) => {
+    const scopes = network === "private" ? ["INTERNAL", "PRIVATE", "VPC"] : ["PUBLIC", "EXTERNAL"];
+    const names = scopes.flatMap((scope) => ["ENDPOINT_", "ASSETS_ENDPOINT_", "API_ENDPOINT_"].map((kind) => product + "_" + kind + scope));
+    return read(...names);
+  };
+  const db = network === "private"
+    ? read("SUPABASE_URL", "SUPABASE_URL_INTERNAL", "SUPABASE_URL_PRIVATE")
+    : read("SUPABASE_URL_PUBLIC");
+  const key = read("SUPABASE_ANON_KEY", "SUPABASE_PUBLISHABLE_KEY", "SUPABASE_KEY");
+  return {
+    oss: endpoint("OSS"), mns: endpoint("MNS"), db, key,
+    bucket: read("OSS_BUCKET", "OSS_BUCKET_NAME"),
+    region: read("OSS_REGION"), topic: read("MNS_TOPIC_NAME"),
+    id: env.ALIBABA_CLOUD_ACCESS_KEY_ID, secret: env.ALIBABA_CLOUD_ACCESS_KEY_SECRET,
+    sts: env.ALIBABA_CLOUD_SECURITY_TOKEN,
+  };
+}
+
+function urlOf(value, name, fixture) {
+  if (!value) missing(name);
+  const url = new URL(value.includes("://") ? value : "https://" + value);
+  if (url.username || url.password || url.search || url.hash ||
+      (fixture ? url.hostname !== "127.0.0.1" : url.protocol !== "https:")) {
+    throw new Problem("ENDPOINT", "检查服务端地址及协议");
+  }
+  return url;
+}
+
+function credentials(c) {
+  if (!c.id || !c.secret || !c.sts) missing("函数 STS 临时凭证");
+  return { accessKeyId: c.id, accessKeySecret: c.secret };
+}
+
+function storage(c, fixture) {
+  if (!c.bucket) missing("DEMO_OSS_BUCKET");
+  const ep = urlOf(c.oss, "OSS Endpoint", fixture);
+  const region = c.region?.replace(/^oss-/, "") || ep.hostname.match(/^oss-(.+?)(?:-internal)?\.aliyuncs\.com$/)?.[1];
+  if (!region) missing("DEMO_OSS_REGION");
+  return new OSS({
+    bucket: c.bucket, region: "oss-" + region, endpoint: ep.origin,
+    authorizationV4: true, ...credentials(c), stsToken: c.sts, timeout,
+  });
+}
+
+function messaging(c, fixture) {
+  if (!c.topic) missing("DEMO_MNS_TOPIC_NAME");
+  if (!/^[a-zA-Z][\w-]{0,255}$/.test(c.topic)) throw new Problem("TOPIC", "请确认主题名称");
+  const ep = urlOf(c.mns, "MNS Endpoint", fixture);
+  const account = ep.hostname.split(".")[0];
+  if (!/^\d+$/.test(account)) throw new Problem("ACCOUNT", "请确认 MNS 接入点中的账号 ID");
+  return new MNSClient(account, {
+    endpoint: ep.origin, ...credentials(c), securityToken: c.sts,
+    connectTimeout: timeout, readTimeout: timeout,
+  });
+}
+
+function database(c, fixture) {
+  const url = urlOf(c.db, "Supabase URL", fixture).href.replace(/\/+$/, "");
+  if (!c.key) missing("Supabase anon 或 publishable key");
+  if (!c.key.startsWith("sb_publishable_")) {
+    let role;
+    try { role = JSON.parse(Buffer.from(c.key.split(".")[1], "base64url").toString()).role; } catch {}
+    if (role !== "anon") throw new Problem("KEY_TYPE", "仅接受 anon 或 publishable key");
+  }
+  return { url, key: c.key };
+}
+
+function readableError(e) {
+  if (e instanceof Problem) return e.detail;
+  const code = cleanId(e?.code) || cleanId(e?.cause?.code) || cleanId(e?.name) || "REQUEST_FAILED";
+  const status = Number.isInteger(e?.status) ? "HTTP " + e.status + " · " : "";
+  if (code === "PGRST205" || code === "42P01") return code + " · 示例表不存在或尚未加载";
+  if (code === "42501") return code + " · 检查 SELECT 授权及 RLS";
+  return status + code;
+}
+
+export async function runProbe({ network, mode }, env = process.env) {
+  const c = config(env, network);
+  const runId = randomUUID();
+  const start = Date.now();
+  const fixture = env.EFC_TEST_FIXTURE === "loopback";
+  const steps = [];
+  async function check(product, action, task) {
+    const step = { product, action, status: "fail", detail: "", ms: 0 };
+    steps.push(step);
+    const started = Date.now();
+    try {
+      step.detail = await task();
+      step.status = "ok";
+    } catch (e) {
+      if (e instanceof Problem && e.code === "MISSING") step.status = "missing";
+      step.detail = readableError(e);
+    }
+    step.ms = Date.now() - started;
+    return step.status === "ok";
+  }
+
+  let oss, mns, todoCount;
+  const [canList, canPublish, canQuery] = await Promise.all([
+    check("OSS", "listV2", async () => {
+      oss = storage(c, fixture);
+      const result = await oss.listV2({ "max-keys": 1 });
+      if (result.res?.status !== 200) throw new Problem("LIST", "未收到有效列表响应");
+      return "HTTP 200 · " + (result.objects?.length || 0) + " 个对象（上限 1）";
+    }),
+    check("MNS", "getTopicAttributes", async () => {
+      mns = messaging(c, fixture);
+      const result = await mns.getTopicAttributes(c.topic);
+      if (result.code !== 200 || result.body?.TopicName !== c.topic) {
+        throw new Problem("TOPIC", "主题属性与配置不一致");
+      }
+      return "HTTP 200 · 主题名称匹配";
+    }),
+    check("Supabase", "SDK · todos", async () => {
+      const { url, key } = database(c, fixture);
+      const client = createClient(url, key, {
+        auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
+      });
+      const { data, error, status } = await client.from("todos").select("*").limit(1)
+        .abortSignal(AbortSignal.timeout(timeout));
+      if (error) throw { code: error.code || "POSTGREST", status };
+      if (!Array.isArray(data)) throw new Problem("FORMAT", "响应不是记录列表");
+      todoCount = data.length;
+      return "HTTP " + status + " · " + todoCount + " 行（上限 1）";
+    }),
+    check("Supabase", "Fetch · countries", async () => {
+      const { url, key } = database(c, fixture);
+      const response = await fetch(url + "/rest/v1/countries", {
+        headers: { apikey: key, Range: "0-0" }, cache: "no-store", redirect: "error",
+        signal: AbortSignal.timeout(timeout),
+      });
+      const json = await response.json().catch(() => null);
+      if (!response.ok || !Array.isArray(json)) throw { code: json?.code || "FORMAT", status: response.status };
+      return "HTTP " + response.status + " · " + json.length + " 行";
+    }),
+  ]);
+
+  if (mode === "flow") {
+    if (!canList || !canPublish || !canQuery || env.EFC_ALLOW_PUBLISH !== "yes") {
+      steps.push({ product: "EFC", action: "写入与发布", ms: 0, status: "skip",
+        detail: !canList || !canPublish || !canQuery ? "先通过三个 SDK 的只读检查" : "需为专用测试主题启用 EFC_ALLOW_PUBLISH" });
+    } else {
+      const key = "efc-demo/" + runId + ".json";
+      const content = Buffer.from(JSON.stringify({ runId, todoCount }));
+      const uploaded = await check("OSS", "put", async () => {
+        const result = await oss.put(key, content, { headers: { "x-oss-forbid-overwrite": "true" } });
+        if (result.res?.status !== 200) throw new Problem("PUT", "写入未确认");
+        return key;
+      });
+      if (uploaded) {
+        try {
+          const verified = await check("OSS", "get", async () => {
+            const result = await oss.get(key);
+            if (!content.equals(result.content)) throw new Problem("VERIFY", "回读内容不一致");
+            return content.length + " 字节 · 逐字节一致";
+          });
+          if (verified) await check("MNS", "publishMessage", async () => {
+            // Send a verification receipt, not a pointer to an object that will be removed.
+            const result = await mns.publishMessage(c.topic, {
+              MessageBody: JSON.stringify({ runId, todoCount, verifiedBytes: content.length }),
+            });
+            const messageId = cleanId(result.body?.MessageId);
+            if (result.code !== 201 || !messageId) throw new Problem("RECEIPT", "未取得发布回执");
+            return "MessageId " + messageId;
+          });
+        } finally {
+          await check("OSS", "delete", async () => {
+            const result = await oss.delete(key);
+            if (result.res?.status !== 204) throw new Problem("DELETE", "请检查临时对象 " + key);
+            return "HTTP 204 · 临时对象已清理";
+          });
+        }
+      }
+    }
+  }
+  return {
+    runId, fixture, mode, network, runtime: process.version, ms: Date.now() - start,
+    ok: steps.every((s) => s.status === "ok"), steps,
+  };
+}

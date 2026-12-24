@@ -1,6 +1,7 @@
 import type { NextConfig } from "next";
 
 const nextConfig: NextConfig = {
+  serverExternalPackages: ["ali-oss", "@alicloud/mns"],
   poweredByHeader: false,
   images: {
     remotePatterns: [

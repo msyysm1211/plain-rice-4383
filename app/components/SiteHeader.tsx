@@ -13,6 +13,7 @@ const NAV_ITEMS: Array<{ href: string; labelKey: MessageKey }> = [
   { href: "/streaming", labelKey: "nav.streaming" },
   { href: "/image", labelKey: "nav.image" },
   { href: "/api-demo", labelKey: "nav.api" },
+  { href: "/efc", labelKey: "nav.efc" },
   { href: "/actions", labelKey: "nav.actions" },
 ];
 

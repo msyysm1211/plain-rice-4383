@@ -13,6 +13,7 @@ export const en = {
   "nav.image": "Image",
   "nav.api": "API",
   "nav.actions": "Server Actions",
+  "nav.efc": "EFC",
 
   // Footer
   "footer.title": "ESA Next.js Hybrid Rendering Template · Alibaba Cloud ESA Pages",
@@ -255,6 +256,7 @@ export const zh: Record<MessageKey, string> = {
   "nav.image": "图片优化",
   "nav.api": "API",
   "nav.actions": "服务端操作",
+  "nav.efc": "EFC",
 
   // Footer
   "footer.title": "ESA Next.js 混合渲染模板 · 阿里云 ESA Pages",
