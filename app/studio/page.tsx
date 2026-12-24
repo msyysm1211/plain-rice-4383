@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 
-import { catalog } from "../catalog";
+import { catalog, photo } from "../catalog";
 
 type Job = {
   id: string; name: string; format: string; quality: number; target_width: number;
@@ -173,6 +173,16 @@ export default function PixelFlow() {
     setFiles(list); setSelected(0); setActive(""); setHistory(false);
     if (!fingerprint) setNotice("");
   }
+  async function productImage() {
+    const item = catalog.find(p => p.sku === sku);
+    if (!item) return;
+    try {
+      const data = await fetch(photo(item), { referrerPolicy: "no-referrer" });
+      if (!data.ok || !data.headers.get("Content-Type")?.startsWith("image/")) throw new Error();
+      const blob = await data.blob();
+      pick([new File([blob], item.sku + ".jpg", { type: blob.type })]);
+    } catch { setNotice("未能读取商品样图，请改用本地图片。"); }
+  }
   async function sample() {
     try {
       const data = await fetch("/images/public-horizon.png");
@@ -285,6 +295,7 @@ export default function PixelFlow() {
         <select aria-label="关联商品" value={sku} onChange={e=>setSku(e.target.value)}>
           {catalog.map(item=><option value={item.sku} key={item.sku}>{item.name}</option>)}
         </select>
+        <button className="pf-btn" disabled={!!busy} onClick={productImage}>载入商品样图</button>
         <button className="pf-btn" disabled={!!busy || !current?.acked_at || current?.state !== "done" || current.id===covers[sku]}
           onClick={()=>work(session,async()=>{await call("cover",{sku,id:active});},false)}>
           {covers[sku] && covers[sku]===active ? "已设为主图" : "发布为商品主图"}

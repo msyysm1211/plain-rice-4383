@@ -10,7 +10,7 @@ const queue = "plain-rice-4383-pixelflow";
 const table = "pixelflow_jobs";
 const maxFile = 5 * 1024 * 1024;
 const formats = ["webp", "jpeg", "png"];
-const imageOptions = { limitInputPixels: 16000000, failOn: "warning" };
+const maxPixels = 16000000;
 const headers = { "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff" };
 const json = (data, status = 200) => Response.json(data, { status, headers });
 const now = () => new Date().toISOString();
@@ -85,8 +85,50 @@ function store(clients, workspace, orders = false) {
     }
   };
 }
-async function imageEngine() {
-  return step("加载 sharp", async () => (await import("sharp")).default);
+// Read fixed image headers without a native addon. OSS IMG performs decoding/encoding.
+function imageMeta(bytes) {
+  const str = (start, length) => bytes.toString("latin1", start, start + length);
+  if (bytes.length < 26) return;
+  if (bytes.subarray(0, 8).toString("hex") === "89504e470d0a1a0a" && str(12, 4) === "IHDR") {
+    for (let i = 8; i + 12 <= bytes.length; i += bytes.readUInt32BE(i) + 12) {
+      if (str(i + 4, 4) === "acTL") return;
+      if (str(i + 4, 4) === "IDAT") return { format: "png", width: bytes.readUInt32BE(16), height: bytes.readUInt32BE(20) };
+    }
+  }
+  if (str(0, 4) === "RIFF" && str(8, 4) === "WEBP" && bytes.length >= 30) {
+    const kind = str(12, 4);
+    if (kind === "VP8X" && !(bytes[20] & 2)) {
+      return { format: "webp", width: 1 + bytes.readUIntLE(24, 3), height: 1 + bytes.readUIntLE(27, 3) };
+    }
+    if (kind === "VP8L" && bytes[20] === 47) {
+      const size = bytes.readUInt32LE(21);
+      return { format: "webp", width: 1 + (size & 16383), height: 1 + ((size >>> 14) & 16383) };
+    }
+    if (kind === "VP8 " && bytes.readUIntBE(23, 3) === 0x9d012a) {
+      return { format: "webp", width: bytes.readUInt16LE(26) & 16383, height: bytes.readUInt16LE(28) & 16383 };
+    }
+  }
+  if (bytes.readUInt16BE(0) === 0xffd8) {
+    let i = 2;
+    while (i + 9 <= bytes.length && bytes[i] === 255) {
+      if (bytes[i + 1] === 255) { i++; continue; }
+      if ([0xc0, 0xc1, 0xc2].includes(bytes[i + 1])) {
+        return { format: "jpeg", width: bytes.readUInt16BE(i + 7), height: bytes.readUInt16BE(i + 5) };
+      }
+      const length = bytes.readUInt16BE(i + 2);
+      if (length < 2 || bytes[i + 1] === 0xda) break;
+      i += length + 2;
+    }
+  }
+}
+async function processImage(oss, job, format, width, quality) {
+  const process = "image/auto-orient,1" + (width ? "/resize,m_lfit,w_" + width + ",limit_1" : "") +
+    "/format," + (format === "jpeg" ? "jpg" : format) + (format === "png" ? "" : "/quality,Q_" + quality);
+  const { content: data } = await step("OSS IMG", () => oss.get(objectKey(job, false), { process }));
+  const info = imageMeta(data);
+  requireValue(info?.format === format && info.width && info.height && (!width || info.width <= width),
+    "OSS IMG 返回的格式或宽度不符", 502);
+  return { data, info };
 }
 async function inspect(form) {
   const file = form.get("file");
@@ -96,12 +138,10 @@ async function inspect(form) {
   requireValue(file && file.size > 0 && file.size <= maxFile, "单张图片上限为 5 MB");
   requireValue(formats.includes(format) && Number.isInteger(width) && (width === 0 || width >= 64 && width <= 4096)
     && Number.isInteger(quality) && quality >= 10 && quality <= 100, "请检查导出设置");
-  const sharp = await imageEngine();
   const bytes = Buffer.from(await file.arrayBuffer());
-  const info = await sharp(bytes, imageOptions).metadata().catch(() => null);
-  requireValue(info && formats.includes(info.format) && (info.pages || 1) === 1 &&
-    info.width * info.height <= imageOptions.limitInputPixels, "仅支持 1600 万像素以内的静态 PNG、JPEG、WebP");
-  const { width: w, height: h } = info.autoOrient ?? info;
+  const info = imageMeta(bytes);
+  requireValue(info && info.width && info.height && info.width * info.height <= maxPixels, "仅支持 1600 万像素以内的静态 PNG、JPEG、WebP");
+  const { width: w, height: h } = info;
   return { bytes, values: {
     id: randomUUID(), name: Array.from(file.name.replace(/[/\\\u0000-\u001f]/g, "_")).slice(0, 140).join("") || "image",
     format, quality, target_width: width, state: "created",
@@ -140,6 +180,8 @@ async function publish(db, clients, job, bytes) {
     const { oss, mns } = await clients.cloud();
     if (bytes) await put(oss, job, bytes);
     else if (!job.lines) await read(oss, job);
+    // An inexpensive preview also ensures the stored source decodes before publishing.
+    if (!job.lines) await processImage(oss, job, "webp", 240, 75);
     receipt = await step("MNS 发布", () => mns.publishMessage(clients.topic, {
       MessageBody: envelope(job), MessageTag: "pixelflow"
     }));
@@ -153,14 +195,8 @@ async function publish(db, clients, job, bytes) {
   return queued;
 }
 async function convert(oss, job) {
-  const input = await read(oss, job);
-  const sharp = await imageEngine();
-  const editor = sharp(input, imageOptions).rotate();
-  if (job.target_width) editor.resize({ width: job.target_width, withoutEnlargement: true });
-  if (job.format === "jpeg") editor.flatten({ background: "#fff" });
-  const { data, info } = await step("图像编码", () => editor.toFormat(job.format,
-    job.format === "png" ? { compressionLevel: 8 } : { quality: job.quality }
-  ).toBuffer({ resolveWithObject: true }));
+  await read(oss, job);
+  const { data, info } = await processImage(oss, job, job.format, job.target_width, job.quality);
   requireValue(data.length <= 10 * 1024 * 1024, "导出超过 10 MB，请降低宽度或改用 WebP");
   const checksum = hash(data);
   await put(oss, job, data, true);
@@ -323,6 +359,10 @@ export async function POST(request) {
     const output = form.get("kind") === "result";
     requireValue(!output || job.state === "done", "结果尚不可用", 409);
     const { oss } = await clients.cloud();
+    if (form.get("kind") === "thumb") {
+      const thumb = await processImage(oss, job, "webp", 240, 75);
+      return new Response(thumb.data, { headers: { ...headers, "Content-Type": "image/webp" } });
+    }
     const bytes = await read(oss, job, output);
     return new Response(bytes, { headers: { ...headers, "Content-Type": "image/" + (output ? job.format : job.source_type) } });
   } catch (e) {

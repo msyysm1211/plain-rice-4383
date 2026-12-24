@@ -5,11 +5,11 @@ import { LocaleProvider, T } from "./i18n/LocaleProvider";
 
 export const metadata: Metadata = {
   title: {
-    default: "ESA Next.js Hybrid Rendering Template",
-    template: "%s · ESA Next.js Hybrid Rendering Template",
+    default: "栖物 QIWU · 设计家居店",
+    template: "%s · 栖物 QIWU · 设计家居店",
   },
   description:
-    "Reference template demonstrating SSG, ISR, SSR, React Streaming, Route Handlers, and Server Actions on Alibaba Cloud ESA Pages with Next.js 16.",
+    "选购家具、灯具与日用器物。演示店铺仅供体验，订单不会实际扣款或发货。",
 };
 
 export default function RootLayout({
