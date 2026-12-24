@@ -27,10 +27,12 @@ npm run preview:efc
 | --- | --- |
 | OSS | `DEMO_OSS_ASSETS_BUCKET`、`DEMO_OSS_ASSETS_ENDPOINT_INTERNAL`、`DEMO_OSS_ASSETS_ENDPOINT_PUBLIC`。地域从 `DEMO_OSS_ASSETS_REGION` 或标准地域域名读取。也兼容省略 ASSETS 的名称 |
 | MNS | `DEMO_MNS_TOPIC_NAME`，以及 `DEMO_MNS_ASSETS_ENDPOINT_INTERNAL` 和 `DEMO_MNS_ASSETS_ENDPOINT_PUBLIC`。支持不带 ASSETS 的同名端点 |
-| Supabase | 私网 `DEMO_SUPABASE_URL`、公网 `DEMO_SUPABASE_URL_PUBLIC`，以及 `DEMO_SUPABASE_ANON_KEY`、`DEMO_SUPABASE_PUBLISHABLE_KEY` 或 `DEMO_SUPABASE_KEY` 中的匿名或可发布密钥 |
+| Supabase | 私网 `DEMO_SUPABASE_URL_INTERNAL`、公网 `DEMO_SUPABASE_URL_PUBLIC`，以及 `DEMO_SUPABASE_ANON_KEY`。兼容私网变量 `DEMO_SUPABASE_URL`，只允许 anon 或 publishable key |
 | 临时凭证 | OSS、MNS 使用函数运行时的 `ALIBABA_CLOUD_ACCESS_KEY_ID`、`ALIBABA_CLOUD_ACCESS_KEY_SECRET`、`ALIBABA_CLOUD_SECURITY_TOKEN`。每次调用创建客户端，避免在热实例中长期复用旧凭证 |
 
 ## 结果判读
+
+如运行时缺失 STS 变量，页面显示 SDK 构造阶段错误和缺失项，不显示凭证内容。若 todos 返回 42P01 或 PGRST205，额外使用同一个 Supabase 项目的 Storage SDK 列举至多一个存储桶。补测成功仅说明该 API 可访问，读表示例仍计为失败，写入和发布仍被阻止。Fetch 会另外核对 HTTP 状态和数组结构，避免把错误 JSON 当成查询成功。
 
 - 只读检查包括 OSS 列举最多一个对象、MNS 核对主题名、Supabase SDK 读取 todos、Fetch 读取 countries。结果仅返回行数或数量。空表或 RLS 过滤也可能显示 0 行，要验证数据可见性应检查预期的 1 行。
 - 完整联调以三个 SDK 检查为前提，Fetch 独立记录。OSS 在 `efc-demo/<runId>.json` 下写入本次编号和读取行数，禁止覆盖。回读一致才向 MNS 发布一次校验结果。函数随后尝试删除临时对象。如清理失败，根据 put 行或 runId 核对残留对象。如发生超时，先查日志和回执，避免重复发送。

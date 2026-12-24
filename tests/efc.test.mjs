@@ -58,11 +58,28 @@ scenario("ESA injects the OSS bucket, region and endpoints under ASSETS", async 
     delete app.env["DEMO_OSS_" + suffix];
   }
   for (const side of ["private", "public"]) {
+    app.env.DEMO_SUPABASE_URL_INTERNAL ??= app.env.DEMO_SUPABASE_URL;
+    app.env.DEMO_SUPABASE_URL = "https://unused.invalid";
     const result = await run(app, side);
     assert.equal(result.ok, true, JSON.stringify(result.steps));
     assert.equal(app.objects.size, 0);
   }
   assert.equal(app.messages.length, 2);
+});
+scenario("Run both SDK constructors with missing guide variables; never send partial credentials", async (app) => {
+  for (const suffix of ["ACCESS_KEY_ID", "ACCESS_KEY_SECRET", "SECURITY_TOKEN"]) {
+    delete app.env["ALIBABA_CLOUD_" + suffix];
+  }
+  const result = await run(app);
+  assert.match(result.steps[0].detail, /require accessKeyId, accessKeySecret · 缺 ID\/Secret\/Token/);
+  assert.match(result.steps[1].detail, /must pass in "opts.accessKeyID"/);
+  assert.deepEqual(result.steps.map(s => s.status), ["missing", "missing", "ok", "ok", "skip"]);
+  app.env.ALIBABA_CLOUD_ACCESS_KEY_ID = "fixture-id";
+  app.env.ALIBABA_CLOUD_ACCESS_KEY_SECRET = "fixture-secret";
+  const noToken = await run(app);
+  assert.ok(noToken.steps.slice(0, 2).every(s => s.status === "missing" && s.detail.includes("缺 Token")));
+  assert.ok(app.seen.every(([, path]) => path.startsWith("/rest/")));
+  noSecrets(noToken);
 });
 scenario("No private to public fallback or side effects if a required address is absent", async (app) => {
   delete app.env.DEMO_OSS_ENDPOINT_INTERNAL;
@@ -74,8 +91,12 @@ scenario("No private to public fallback or side effects if a required address is
 scenario("Missing todos blocks writes; Fetch does not mask the missing SDK table", async (app) => {
   app.options.noTodos = true;
   const result = await run(app);
-  assert.match(result.steps[2].detail, /PGRST205/);
+  assert.match(result.steps[2].detail, /HTTP 404 · PGRST205/);
   assert.equal(result.steps[3].status, "ok");
+  assert.equal(result.steps[4].status, "ok");
+  assert.equal(result.steps[4].action, "补测 · Storage");
+  assert.equal(result.steps.at(-1).status, "skip");
+  assert.deepEqual(app.seen.at(-1), ["GET", "/storage/v1/bucket"]);
   assert.equal(result.ok, false);
   assert.equal(app.messages.length, 0);
 });

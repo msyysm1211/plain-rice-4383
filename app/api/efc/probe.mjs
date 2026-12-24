@@ -48,7 +48,7 @@ function config(env, network) {
     return read(...names);
   };
   const db = network === "private"
-    ? read("SUPABASE_URL", "SUPABASE_URL_INTERNAL", "SUPABASE_URL_PRIVATE")
+    ? read("SUPABASE_URL_INTERNAL", "SUPABASE_URL", "SUPABASE_URL_PRIVATE")
     : read("SUPABASE_URL_PUBLIC");
   const key = read("SUPABASE_ANON_KEY", "SUPABASE_PUBLISHABLE_KEY", "SUPABASE_KEY");
   return {
@@ -56,7 +56,7 @@ function config(env, network) {
     bucket: read("OSS_ASSETS_BUCKET", "OSS_BUCKET", "OSS_BUCKET_NAME"),
     region: read("OSS_ASSETS_REGION", "OSS_REGION"), topic: read("MNS_TOPIC_NAME"),
     id: env.ALIBABA_CLOUD_ACCESS_KEY_ID, secret: env.ALIBABA_CLOUD_ACCESS_KEY_SECRET,
-    sts: env.ALIBABA_CLOUD_SECURITY_TOKEN,
+    sts: env.ALIBABA_CLOUD_SECURITY_TOKEN, provider: Boolean(env.ALIBABA_CLOUD_CREDENTIALS_URI),
   };
 }
 
@@ -70,9 +70,24 @@ function urlOf(value, name, fixture) {
   return url;
 }
 
-function credentials(c) {
-  if (!c.id || !c.secret || !c.sts) missing("函数 STS 临时凭证");
-  return { accessKeyId: c.id, accessKeySecret: c.secret };
+// Exercise the real constructors before reporting which documented inputs are absent.
+// No application credentials, raw SDK payloads or provider URLs belong in the result.
+function fromGuide(c, make) {
+  const absent = [!c.id && "ID", !c.secret && "Secret", !c.sts && "Token"].filter(Boolean);
+  let client;
+  try {
+    client = make();
+  } catch (error) {
+    if (!absent.length) throw error;
+    const reason = [
+      "require accessKeyId, accessKeySecret",
+      'must pass in "opts.accessKeyID"',
+      'must pass in "opts.accessKeySecret"',
+    ].includes(error.message) ? error.message : "SDK 初始化失败";
+    missing(reason + " · 缺 " + absent.join("/") + (c.provider ? " · 已配置凭据 URI" : ""));
+  }
+  if (absent.length) missing("SDK 已初始化 · 缺 " + absent.join("/") + "，未发请求");
+  return client;
 }
 
 function storage(c, fixture) {
@@ -80,10 +95,10 @@ function storage(c, fixture) {
   const ep = urlOf(c.oss, "OSS Endpoint", fixture);
   const region = c.region?.replace(/^oss-/, "") || ep.hostname.match(/^oss-(.+?)(?:-internal)?\.aliyuncs\.com$/)?.[1];
   if (!region) missing("DEMO_OSS_ASSETS_REGION");
-  return new OSS({
+  return fromGuide(c, () => new OSS({
     bucket: c.bucket, region: "oss-" + region, endpoint: ep.origin,
-    authorizationV4: true, ...credentials(c), stsToken: c.sts, timeout,
-  });
+    authorizationV4: true, accessKeyId: c.id, accessKeySecret: c.secret, stsToken: c.sts, timeout,
+  }));
 }
 
 function messaging(c, fixture) {
@@ -92,10 +107,10 @@ function messaging(c, fixture) {
   const ep = urlOf(c.mns, "MNS Endpoint", fixture);
   const account = ep.hostname.split(".")[0];
   if (!/^\d+$/.test(account)) throw new Problem("ACCOUNT", "请确认 MNS 接入点中的账号 ID");
-  return new MNSClient(account, {
-    endpoint: ep.origin, ...credentials(c), securityToken: c.sts,
+  return fromGuide(c, () => new MNSClient(account, {
+    endpoint: ep.origin, accessKeyId: c.id, accessKeySecret: c.secret, securityToken: c.sts,
     connectTimeout: timeout, readTimeout: timeout,
-  });
+  }));
 }
 
 function database(c, fixture) {
@@ -112,9 +127,10 @@ function database(c, fixture) {
 function readableError(e) {
   if (e instanceof Problem) return e.detail;
   const code = cleanId(e?.code) || cleanId(e?.cause?.code) || cleanId(e?.name) || "REQUEST_FAILED";
-  const status = Number.isInteger(e?.status) ? "HTTP " + e.status + " · " : "";
-  if (code === "PGRST205" || code === "42P01") return code + " · 示例表不存在或尚未加载";
-  if (code === "42501") return code + " · 检查 SELECT 授权及 RLS";
+  const status = Number.isInteger(e?.status) && e.status > 0 ? "HTTP " + e.status + " · " : "";
+  if (code === "PGRST205" || code === "42P01") return status + code + " · 示例表不存在或尚未加载";
+  if (code === "42501") return status + code + " · 检查 SELECT 授权及 RLS";
+  if (e?.status === 0) return "未收到 HTTP 响应 · " + code;
   return status + code;
 }
 
@@ -139,7 +155,7 @@ export async function runProbe({ network, mode }, env = process.env) {
     return step.status === "ok";
   }
 
-  let oss, mns, todoCount;
+  let oss, mns, todoCount, missingTable = false;
   const [canList, canPublish, canQuery] = await Promise.all([
     check("OSS", "listV2", async () => {
       oss = storage(c, fixture);
@@ -157,12 +173,13 @@ export async function runProbe({ network, mode }, env = process.env) {
     }),
     check("Supabase", "SDK · todos", async () => {
       const { url, key } = database(c, fixture);
-      const client = createClient(url, key, {
-        auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
-      });
+      const client = createClient(url, key);
       const { data, error, status } = await client.from("todos").select("*").limit(1)
         .abortSignal(AbortSignal.timeout(timeout));
-      if (error) throw { code: error.code || "POSTGREST", status };
+      if (error) {
+        missingTable = ["PGRST205", "42P01"].includes(error.code);
+        throw { code: error.code || "POSTGREST", status };
+      }
       if (!Array.isArray(data)) throw new Problem("FORMAT", "响应不是记录列表");
       todoCount = data.length;
       return "HTTP " + status + " · " + todoCount + " 行（上限 1）";
@@ -178,6 +195,21 @@ export async function runProbe({ network, mode }, env = process.env) {
       return "HTTP " + response.status + " · " + json.length + " 行";
     }),
   ]);
+
+  // Independent read to isolate a missing sample table from a broken SDK or gateway.
+  // This can never turn a failed example into a pass or unlock writes.
+  if (missingTable) await check("Supabase", "补测 · Storage", async () => {
+    const { url, key } = database(c, fixture);
+    const client = createClient(url, key, {
+      global: { fetch: (input, options) => fetch(input, {
+        ...options, signal: AbortSignal.timeout(timeout), redirect: "error", cache: "no-store",
+      }) },
+    });
+    const { data, error } = await client.storage.listBuckets({ limit: 1 });
+    if (error) throw { code: error.name || "STORAGE", status: error.status };
+    if (!Array.isArray(data)) throw new Problem("FORMAT", "未收到存储桶列表");
+    return "SDK 列举成功 · " + data.length + " 个可见桶（上限 1）";
+  });
 
   if (mode === "flow") {
     if (!canList || !canPublish || !canQuery || env.EFC_ALLOW_PUBLISH !== "yes") {

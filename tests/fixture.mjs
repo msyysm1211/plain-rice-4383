@@ -21,6 +21,9 @@ export async function fixture() {
     const json = (code, obj) => respond(code, JSON.stringify(obj), "application/json");
     const h = req.headers;
     seen.push([req.method, pathname]);
+    if (pathname === "/storage/v1/bucket" && req.method === "GET" && h.apikey === "sb_publishable_Fixture") {
+      return json(200, []);
+    }
     if (pathname.startsWith("/rest/v1/")) {
       if ((h.apikey || searchParams.get("apikey")) !== "sb_publishable_Fixture") return json(401, { code: "INVALID_KEY" });
       if (pathname.endsWith("/todos")) {
