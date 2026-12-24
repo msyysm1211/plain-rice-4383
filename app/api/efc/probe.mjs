@@ -1,7 +1,7 @@
 import { randomUUID, timingSafeEqual } from "node:crypto";
 import OSS from "ali-oss";
 import MNSClient from "@alicloud/mns";
-import Credential from "@alicloud/credentials";
+import { URICredentialsProvider } from "@alicloud/credentials";
 import { createClient } from "@supabase/supabase-js";
 
 const timeout = 6500;
@@ -67,15 +67,21 @@ async function resolveSession(c, env, fixture) {
   if ((c.id && c.secret && c.sts) || !credentialsURI) return c;
   try {
     if (fixture && new URL(credentialsURI).hostname !== "127.0.0.1") throw new Error();
-    const provider = new Credential.default(new Credential.Config({
-      type: "credentials_uri", credentialsURI, timeout, connectTimeout: timeout,
-    }));
-    const { accessKeyId, accessKeySecret, securityToken } = await provider.getCredential();
+    const provider = URICredentialsProvider.builder()
+      .withCredentialsURI(credentialsURI)
+      .withReadTimeout(timeout)
+      .withConnectTimeout(timeout)
+      .build();
+    const { accessKeyId, accessKeySecret, securityToken } = await provider.getCredentials();
     if (!accessKeyId || !accessKeySecret || !securityToken) throw new Error();
     return { ...c, id: accessKeyId, secret: accessKeySecret, sts: securityToken, viaURI: true };
-  } catch {
+  } catch (e) {
     // The original SDK exception can include the full provider response.
-    throw new Problem("PROVIDER", "凭据 URI 未返回有效的 STS 临时凭证");
+    const status = e?.message?.match(/^get sts token failed, httpStatus: (\d{3}),/)?.[1];
+    const reason = status ? "HTTP " + status :
+      ["ECONNRESET", "ECONNREFUSED", "ENOTFOUND", "ETIMEDOUT"].includes(e?.code) ? e.code :
+      e instanceof TypeError ? "SDK 初始化或调用异常" : "未取得有效的 STS 临时凭证";
+    throw new Problem("PROVIDER", "凭据 URI · " + reason);
   }
 }
 
