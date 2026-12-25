@@ -20,9 +20,17 @@ function equal(a, b) {
     timingSafeEqual(Buffer.from(a), Buffer.from(b))
   );
 }
-export function login(code) {
-  if (!demo && !equal(code, sign("arena-host-v1").slice(0, 24)))
-    throw new Problem("演示码不正确，请检查后重试", 401);
+// ESA authenticates its debug domain before routing to this app. A custom
+// domain, forwarded host or user-supplied URL parameter is not a host grant.
+export function requireHostEntry(headers) {
+  if (demo) return;
+  const host = headers.get("host")?.toLowerCase();
+  if (!/^plain-rice-4383-\d+\.debug\.er\.aliyun-esa\.net$/.test(host) ||
+      headers.get("origin") !== "https://" + host)
+    throw new Problem("请从 ESA 控制台访问云端门店", 403);
+}
+export function login(headers) {
+  requireHostEntry(headers);
   return token("host");
 }
 function token(role, member = "-") {
@@ -43,7 +51,10 @@ export function authenticate(value) {
 }
 export function links(actor) {
   if (actor.role !== "host") throw new Problem("仅主持人可以分发入口", 403);
+  const origin = process.env.ARENA_ROLE_ORIGIN || "";
   return {
+    // Only role tickets go to the public domain. Never share ESA credentials.
+    origin: !demo && /^https:\/\/[a-z0-9.-]+$/i.test(origin) ? origin : "",
     guest: token("guest", "m0"),
     second: token("guest", "m1"),
     staff: token("staff"),

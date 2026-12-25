@@ -12,7 +12,16 @@ const tabs = {
   staff: ["screen", "网管端"],
   owner: ["chart", "经营看板"],
 };
-const authKey = "arena.ticket.v1";
+const authKey = "arena.ticket.v2";
+function storedRole(value) {
+  try {
+    if (value === undefined) return sessionStorage.getItem(authKey);
+    if (value) sessionStorage.setItem(authKey, value);
+    else sessionStorage.removeItem(authKey);
+  } catch {
+    // Storage-blocking browsers can still run in this window.
+  }
+}
 async function call(body, image) {
   let data, headers;
   if (image) {
@@ -41,23 +50,12 @@ function Gate({ ready, busy, login, error }) {
     <div className="arena ac-gate">
       <div>
         <Logo />
-        <h1>{ready ? "门店演示登录" : "正在连接门店…"}</h1>
+        <h1>{ready && !busy ? "门店演示" : "正在连接门店…"}</h1>
         {ready && (
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              login(new FormData(e.currentTarget).get("code").trim());
-            }}
-          >
-            <label>
-              主持人演示码
-              <input type="password" name="code" required placeholder="请输入演示码" autoComplete="off" />
-            </label>
-            <button className="ac-btn hot wide" disabled={busy}>
-              {busy ? "连接中…" : "进入三端同屏"}
-              <Icon i="arrow" />
-            </button>
-          </form>
+          <button className="ac-btn hot wide" disabled={busy} onClick={() => login()}>
+            {busy ? "连接中…" : "进入三端同屏"}
+            <Icon i="arrow" />
+          </button>
         )}
         {error && (
           <p className="ac-warn" role="alert">
@@ -65,8 +63,6 @@ function Gate({ ready, busy, login, error }) {
           </p>
         )}
         <p className="ac-help">
-          顾客、网管和店主请使用各自的专属入口。
-          <br />
           演示使用模拟余额，不产生真实扣款。
         </p>
         {ready && (
@@ -91,14 +87,13 @@ export default function Arena() {
     [selected, select] = useState(8),
     [now, time] = useState(0),
     [lost, lostSync] = useState("");
-  const session = useRef(""),
+  const session = useRef(null),
     rev = useRef(-1),
     since = useRef(0),
     timer = useRef(),
     active = useRef(false),
     starting = useRef(false),
     reading = useRef(false),
-    pass = useRef(""),
     last = useRef(null);
   function tell(text, bad = false) {
     if (bad) {
@@ -119,12 +114,11 @@ export default function Arena() {
     show(null);
   }
   function exit() {
-    session.current = "";
+    session.current?.close?.();
+    session.current = null;
     rev.current = -1;
     last.current = null;
-    sessionStorage.removeItem(authKey);
-    pass.current = "";
-    sessionStorage.removeItem("arena.preview");
+    storedRole(null);
     close();
     update(null);
     setReady(true);
@@ -154,32 +148,45 @@ export default function Arena() {
     lostSync("");
   }
   async function sync() {
-    const token = session.current;
-    if (!token || reading.current) return;
-    reading.current = true;
+    const room = session.current;
+    if (!room || reading.current === room) return;
+    reading.current = room;
     try {
-      const next = await call({ op: "snapshot", ticket: token });
-      if (session.current === token) receive(next);
+      const next = await room.request({ op: "snapshot" });
+      if (session.current === room) receive(next);
     } catch (e) {
-      if (session.current === token) {
+      if (session.current === room) {
         if (e.status === 401 || !last.current) {
           exit();
           err(explain(e));
         } else lostSync(explain(e));
       }
     } finally {
-      reading.current = false;
+      if (reading.current === room) reading.current = null;
     }
   }
-  async function login(code, ticket) {
+  async function login(ticket) {
     if (active.current) return;
     setBusy(true);
     active.current = true;
     err("");
     try {
-      const t = ticket || (await call({ op: "login", code })).ticket;
-      session.current = t;
-      sessionStorage.setItem(authKey, t);
+      const url = new URL(location.href);
+      const debug = url.hostname.endsWith(".debug.er.aliyun-esa.net");
+      const loopback = ["127.0.0.1", "localhost", "[::1]"].includes(url.hostname);
+      if (!ticket && (url.searchParams.get("demo") === "1" || (!debug && !loopback))) ticket = "demo:host";
+      if (!ticket && loopback) {
+        const mode = await fetch("/api/arena", { cache: "no-store" }).then((r) => r.json());
+        if (mode.mode !== "local") ticket = "demo:host";
+      }
+      if (ticket?.startsWith("demo:")) {
+        const { openRoom } = await import("./club/browser-room.mjs");
+        session.current = await openRoom(ticket);
+      } else {
+        const t = ticket || (await call({ op: "login" })).ticket;
+        session.current = { request: (cmd, image) => call({ ...cmd, ticket: t }, image) };
+      }
+      storedRole(ticket && ticket !== "demo:host" ? ticket : null);
       await sync();
     } catch (e) {
       err(explain(e));
@@ -195,31 +202,20 @@ export default function Arena() {
       const url = new URL(location.href),
         args = new URLSearchParams(url.hash.slice(1)),
         inbound = args.get("ticket");
-      const code = args.get("enter"),
-        specified = url.searchParams.get("view");
+      const specified = url.searchParams.get("view");
       if (Object.hasOwn(tabs, specified)) view(specified);
-      const token = inbound || code ? "" : sessionStorage.getItem(authKey);
-      const preview = args.get("preview") || url.searchParams.get("esa_er_token");
-      if (inbound || code) {
+      const fresh = url.searchParams.has("esa_er_token") || url.searchParams.get("demo") === "1";
+      const ticket = inbound || (fresh ? null : storedRole());
+      try {
         sessionStorage.removeItem("arena.preview");
-        sessionStorage.removeItem(authKey);
-      }
-      if (preview && !inbound) sessionStorage.setItem("arena.preview", preview);
-      pass.current = sessionStorage.getItem("arena.preview") || "";
+        sessionStorage.removeItem("arena.ticket.v1");
+      } catch {}
       if (url.hash || url.searchParams.has("esa_er_token")) {
         url.hash = "";
         url.searchParams.delete("esa_er_token");
         history.replaceState(null, "", url.pathname + url.search);
       }
-      if (inbound || token || code) login(code, inbound || token);
-      else
-        fetch("/api/arena", { cache: "no-store" })
-          .then((r) => r.json())
-          .then((x) => (x.mode === "local" ? login("") : setReady(true)))
-          .catch(() => {
-            setReady(true);
-            err("无法连接门店，请从主持人入口重新打开");
-          });
+      login(ticket);
     }
     document.documentElement.lang = "zh-CN";
     function visible() {
@@ -245,10 +241,10 @@ export default function Arena() {
     active.current = true;
     setBusy(true);
     err("");
-    const token = session.current;
+    const room = session.current;
     try {
-      const next = await call({ ...cmd, key: crypto.randomUUID(), ticket: token }, file);
-      if (session.current !== token) return false;
+      const next = await room.request({ ...cmd, key: crypto.randomUUID() }, file);
+      if (session.current !== room) return false;
       receive(next);
       if (cmd.op === "move") select(cmd.target);
       if (cmd.op === "start") select(cmd.no);
@@ -276,12 +272,10 @@ export default function Arena() {
     setBusy(true);
     active.current = true;
     try {
-      const list = await call({ op: "links", ticket: session.current });
-      const origin = new URL("/", location.origin);
-      if (pass.current && location.hostname.endsWith(".debug.er.aliyun-esa.net"))
-        origin.searchParams.set("esa_er_token", pass.current);
-      const next = { portable: !!origin.search };
-      for (const [k, v] of Object.entries(list)) next[k] = origin.href + "#ticket=" + encodeURIComponent(v);
+      const { origin, ...list } = await session.current.request({ op: "links" });
+      const next = { portable: !!origin };
+      for (const [k, v] of Object.entries(list))
+        next[k] = (origin || location.origin) + "/#ticket=" + encodeURIComponent(v);
       setLinks(next);
       open("links");
     } catch (e) {
@@ -298,7 +292,10 @@ export default function Arena() {
   function change(key) {
     view(key);
     err("");
-    history.replaceState(null, "", key === "all" ? "/" : "/?view=" + key);
+    const url = new URL(location.href);
+    if (key === "all") url.searchParams.delete("view");
+    else url.searchParams.set("view", key);
+    history.replaceState(null, "", url.pathname + url.search);
   }
   function chooseFree(n) {
     choose(n);
@@ -345,8 +342,8 @@ export default function Arena() {
             )}
             <button
               className="ac-icon"
-              aria-label="退出登录"
-              title="退出登录"
+              aria-label="退出演示"
+              title="退出演示"
               disabled={busy}
               onClick={() => open("exit")}
             >
@@ -361,7 +358,7 @@ export default function Arena() {
             <h1>杭州 · 滨江店</h1>
             <span className={lost ? "ac-off" : ""}>
               <i />
-              {lost ? "重新连接中" : busy ? "正在保存" : cloud ? "云端同步" : "本机彩排"}
+              {lost ? "重新连接中" : busy ? "正在保存" : cloud ? "云端同步" : d.backend === "browser" ? "独立演示" : "本机彩排"}
             </span>
           </div>
           <div>
@@ -399,11 +396,14 @@ export default function Arena() {
                   <Icon i="photo" size={14} /> OSS 商品图 {d.products.filter((p) => p.image).length}
                 </span>
               </>
+            ) : d.backend === "browser" ? (
+              <span>{d.persistent ? "仅保存在当前浏览器" : "仅当前窗口可用"} · v{d.rev}</span>
             ) : (
               <span>本机内存彩排 · v{d.rev} · 未连接云服务</span>
             )}
           </div>
-          <span>竞界网咖 · 运营演示</span>
+          {cloud && host && <a className="ac-txt" href="/?demo=1" target="_blank" rel="noopener noreferrer">独立演示</a>}
+          <a className="ac-txt" href="/qiwu">访问原栖物店铺 <Icon i="right" size={14} /></a>
         </div>
       </div>
       {modal && (

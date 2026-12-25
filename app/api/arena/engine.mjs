@@ -1,5 +1,6 @@
 // Money is always integer fen. Records for a room are committed together by revision.
-import { randomUUID } from "node:crypto";
+// Use the same rules and IDs in Node and in the browser-only demo.
+const randomUUID = () => globalThis.crypto.randomUUID();
 
 export class Problem extends Error {
   constructor(message, status = 409) {

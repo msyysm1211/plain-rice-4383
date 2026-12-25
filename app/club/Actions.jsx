@@ -2,14 +2,14 @@ import { useState, useEffect } from "react";
 import { History, Seats, labels } from "./Desk";
 import { Modal, Icon, Photo, cash, two, seatData, isFree, clock } from "./ui";
 
-function Share({ links, tell, cloud }) {
+function Share({ links, tell, backend }) {
   const [k, set] = useState("guest"),
     [img, qr] = useState("");
   const link = links[k];
   useEffect(() => {
     let live = true;
     qr("");
-    if (link)
+    if (link && links.portable)
       import("qrcode")
         .then((m) => m.default.toDataURL(link, { width: 360, margin: 3, errorCorrectionLevel: "M" }))
         .then((src) => {
@@ -19,7 +19,7 @@ function Share({ links, tell, cloud }) {
     return () => {
       live = false;
     };
-  }, [link]);
+  }, [link, links.portable]);
   return (
     <>
       <div className="ac-roles">
@@ -32,7 +32,7 @@ function Share({ links, tell, cloud }) {
         )}
       </div>
       <div className="ac-sharing">
-        {img && cloud && <img src={img} alt="当前角色入口二维码" />}
+        {img && <img src={img} alt="当前角色入口二维码" />}
         <h3>
           {
             {
@@ -44,11 +44,11 @@ function Share({ links, tell, cloud }) {
           }
         </h3>
         <p className="ac-help">
-          {!cloud
-            ? "本机彩排只支持在本电脑打开。"
+          {backend === "browser"
+            ? "请在同一浏览器打开，各窗口共享本次独立演示。"
             : links.portable
-              ? "可用手机扫码进入，限本场演示使用。ESA 临时访问到期后请重新打开主持人入口。"
-              : "当前会话未携带 ESA 临时通行码。可在同一浏览器打开，跨设备请用本机启动器进入。"}
+              ? "手机扫码进入对应角色，也可在当前浏览器打开独立窗口。"
+              : "请在当前浏览器打开独立窗口。"}
         </p>
       </div>
       <div className="ac-buttons">
@@ -66,12 +66,12 @@ function Share({ links, tell, cloud }) {
           <Icon i="copy" size={15} />
           复制链接
         </button>
-        <a className="ac-btn hot" target="_blank" rel="noopener noreferrer" href={link}>
+        <a className="ac-btn hot" target="_blank" rel="noopener noreferrer" href={"/" + new URL(link).hash}>
           打开独立窗口
           <Icon i="arrow" />
         </a>
       </div>
-      <p className="ac-help">角色权限最长 8 小时。仅向参与演示的人展示对应入口，网管可以操作演示数据。</p>
+      {backend === "cloud" && <p className="ac-help">角色链接最长有效 8 小时。仅向参与演示的人展示，网管可修改门店数据。</p>}
     </>
   );
 }
@@ -195,11 +195,11 @@ function Upload({ d, busy, act, tell }) {
         </label>
       </div>
       <p className="ac-help">
-        {d.backend === "cloud" ? "图片由 EFC 写入 OSS，回读成功后再保存商品。" : "本机彩排使用内存存储。"}支持
+        {d.backend === "cloud" ? "图片由 EFC 写入 OSS，回读成功后再保存商品。" : d.backend === "browser" ? "图片仅在本浏览器使用。" : "本机彩排使用内存存储。"}支持
         PNG、JPEG、WebP，最大 5 MB。
       </p>
       <button className="ac-btn hot wide" disabled={busy || preparing || !file || !name.trim()}>
-        {busy ? "正在上传并核对…" : "上传并上架"}
+        {busy ? "正在保存…" : d.backend === "browser" ? "确认上架" : "上传并上架"}
         <Icon i="arrow" />
       </button>
     </form>
@@ -269,7 +269,7 @@ export function Actions({
     <Modal title={titles[type]} close={close} busy={busy}>
       {type === "goods" && <Goods {...{ d, act, open, busy }} />}
       {type === "product" && <Upload {...{ d, busy, act, tell }} />}
-      {type === "links" && <Share {...{ links, tell }} cloud={d.backend === "cloud"} />}
+      {type === "links" && <Share {...{ links, tell }} backend={d.backend} />}
       {type === "history" && <History records={d.receipts} open={open} />}
       {type === "paid" && (
         <>
@@ -313,8 +313,8 @@ export function Actions({
       {type === "reset" && (
         <>
           <p className="ac-help">
-            恢复 48 个机位、会员余额和样例流水。本轮新增商品、订单和演示进度将从三个端一起移除，已上传的 OSS
-            文件保留。原栖物数据不受影响。
+            恢复 48 个机位、会员余额和样例流水。本轮新增商品、订单和演示进度将从三个端一起移除。
+            {d.backend === "cloud" ? "已上传的 OSS 文件保留。" : "不影响云端门店。"}原栖物数据不受影响。
           </p>
           <button
             className="ac-btn hot wide"
@@ -327,7 +327,7 @@ export function Actions({
       )}
       {type === "exit" && (
         <>
-          <p className="ac-help">退出本窗口后需要重新使用演示码或角色入口。其他窗口与门店数据都保留。</p>
+          <p className="ac-help">仅退出当前窗口。{d.role === "host" ? "可直接重新进入三端同屏。" : "再次进入当前身份请使用对应角色链接。"}</p>
           <button className="ac-btn hot wide" onClick={exit}>
             退出
           </button>

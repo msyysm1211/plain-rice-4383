@@ -1,4 +1,4 @@
-import { authenticate, login, links, perform, readImage, local } from "./store.mjs";
+import { authenticate, login, links, perform, readImage, local, requireHostEntry } from "./store.mjs";
 import { Problem } from "./engine.mjs";
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -37,8 +37,9 @@ export async function POST(req) {
       return json({ error: "无法读取请求" }, 400);
     }
     if (!body || typeof body.op !== "string") return json({ error: "请求不完整" }, 400);
-    if (body.op === "login") return json({ ticket: login(body.code) });
+    if (body.op === "login") return json({ ticket: login(req.headers) });
     const actor = authenticate(body.ticket);
+    if (actor.role === "host") requireHostEntry(req.headers);
     if (body.op === "links") return json(links(actor));
     return json(await perform(body, actor, form?.get("image")));
   } catch (e) {

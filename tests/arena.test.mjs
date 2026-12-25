@@ -87,11 +87,44 @@ test("order cancellation, duplicate key and stock", () => {
   assert.throws(() => run(second, "start", { no: 1 }), /维护/);
 });
 test("links cannot elevate access", () => {
-  const tokens = links(authenticate(login("test")));
+  const tokens = links(authenticate(login()));
   assert.deepEqual(authenticate(tokens.guest), guest);
   assert.deepEqual(authenticate(tokens.second), second);
   assert.throws(() => authenticate(tokens.guest.replace("guest", "host")), /重新进入/);
   assert.throws(() => links(staff), /主持人/);
+});
+test("cloud host access requires the ESA debug origin, role tickets stay scoped", async () => {
+  const prior = { ...process.env };
+  try {
+    delete process.env.ARENA_LOCAL;
+    process.env.ARENA_SECRET_V1 = randomUUID();
+    process.env.ARENA_ROLE_ORIGIN = "https://demo.example.org";
+    const cloud = await import("../app/api/arena/store.mjs?cloud");
+    const host = "plain-rice-4383-123.debug.er.aliyun-esa.net";
+    const origin = "https://" + host;
+    const headers = new Headers({ host, origin });
+    const actor = cloud.authenticate(cloud.login(headers));
+    assert.equal(actor.role, "host");
+    const roles = cloud.links(actor);
+    assert.equal(roles.origin, process.env.ARENA_ROLE_ORIGIN);
+    assert.deepEqual(cloud.authenticate(roles.guest), guest);
+    assert.throws(() => cloud.links(cloud.authenticate(roles.staff)), /主持人/);
+    for (const fake of [
+      { host: "demo.example.org", origin: roles.origin },
+      { host: "demo.example.org", "x-forwarded-host": host, origin },
+      { host: host + ".example.org", origin: origin + ".example.org" },
+      { host, origin: roles.origin }, { host }, {},
+    ]) {
+      assert.throws(() => cloud.login(new Headers(fake)), { status: 403 });
+      assert.throws(() => cloud.requireHostEntry(new Headers(fake)), { status: 403 });
+    }
+    assert.throws(() => cloud.authenticate("demo:host"), { status: 401 });
+  } finally {
+    for (const k of ["ARENA_LOCAL", "ARENA_SECRET_V1", "ARENA_ROLE_ORIGIN"]) {
+      if (prior[k] === undefined) delete process.env[k];
+      else process.env[k] = prior[k];
+    }
+  }
 });
 test("parallel seat requests, optimistic retry for stock and replay", async () => {
   const start = cmd("start", { no: 8 });
