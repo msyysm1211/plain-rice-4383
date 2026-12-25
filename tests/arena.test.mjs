@@ -5,7 +5,7 @@ import { seed, apply, view, bill } from "../app/api/arena/engine.mjs";
 process.env.ARENA_LOCAL = "rehearsal";
 delete process.env.ARENA_SECRET_V1;
 delete process.env.EFC_DEMO_TOKEN;
-const { perform, links, login, authenticate, readImage } = await import("../app/api/arena/store.mjs");
+const { perform, links, login, authenticate, readImage, objectRoom } = await import("../app/api/arena/store.mjs");
 const host = { role: "host", member: "-" },
   guest = { role: "guest", member: "m0" },
   second = { role: "guest", member: "m1" },
@@ -138,6 +138,45 @@ test("parallel seat requests, optimistic retry for stock and replay", async () =
   assert.equal(twins[0].rev, twins[1].rev);
   assert.equal(twins[1].orders.length, 1);
   await assert.rejects(perform({ ...order, key: randomUUID() }, guest), /库存/);
+});
+test("private OSS room serializes competing windows, survives reconnect and rejects corrupted tails", async () => {
+  let bytes = Buffer.alloc(0);
+  const connect = async () => ({
+    async head() {
+      if (!bytes.length) throw Object.assign(new Error("new"), { status: 404 });
+      return { res: { headers: { "x-oss-next-append-position": String(bytes.length) } } };
+    },
+    async get(key, { headers }) {
+      const [, start, end] = /^bytes=(\d+)-(\d+)$/.exec(headers.Range);
+      return { content: bytes.subarray(+start, +end + 1) };
+    },
+    async append(key, data, { position }) {
+      if (+position !== bytes.length) throw Object.assign(new Error("conflict"), { code: "PositionNotEqualToLength" });
+      bytes = Buffer.concat([bytes, data]);
+      return { nextAppendPosition: String(bytes.length) };
+    },
+  });
+  const room = () => objectRoom(connect, "test");
+  const run = (action, user) => perform(action, user, null, room());
+  const first = cmd("start", { no: 8 });
+  const result = await Promise.allSettled([run(first, guest), run(first, second)]);
+  assert.equal(result.filter((x) => x.status === "fulfilled").length, 1);
+  const player = result[0].status === "fulfilled" ? guest : second;
+  const snap = await run({ op: "snapshot" }, player);
+  const order = cmd("order", { no: 8, sid: snap.seats[7].session.id, qty: 1, product: "volt" });
+  const twin = await Promise.all([run(order, player), run(order, player)]);
+  assert.deepEqual(twin.map((s) => s.rev), [3, 3]);
+  assert.equal((await run({ op: "snapshot" }, staff)).orders.length, 1);
+  const row = await room().read();
+  row.doc.large = Array.from({ length: 1500 }, () => randomUUID());
+  assert.ok(await room().put(row.revision, row.doc, row.position));
+  assert.deepEqual((await room().read()).doc.large, row.doc.large);
+  await run(cmd("reset"), host);
+  assert.equal((await room().read()).doc.orders.length, 0);
+  bytes.writeUInt32BE(0, bytes.length - 4);
+  const size = bytes.length;
+  await assert.rejects(run(cmd("reset"), host), /停止写入/);
+  assert.equal(bytes.length, size);
 });
 test("image validation, persistence and signed reads", async () => {
   const c = cmd("product", { name: "新品测试", price: 1300, stock: 11 });

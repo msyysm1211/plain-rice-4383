@@ -62,6 +62,9 @@ function Gate({ ready, busy, login, error }) {
             {error}
           </p>
         )}
+        {ready && error && (
+          <a className="ac-btn wide" href="/?demo=1">进入独立演示</a>
+        )}
         <p className="ac-help">
           演示使用模拟余额，不产生真实扣款。
         </p>
@@ -390,7 +393,7 @@ export default function Arena() {
                   <Icon i="bolt" size={14} /> EFC 业务处理
                 </span>
                 <span>
-                  <Icon i="database" size={14} /> Supabase · v{d.rev}
+                  <Icon i="database" size={14} /> {d.storage || "Supabase"} · v{d.rev}
                 </span>
                 <span>
                   <Icon i="photo" size={14} /> OSS 商品图 {d.products.filter((p) => p.image).length}
